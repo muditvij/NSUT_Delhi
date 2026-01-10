@@ -5,20 +5,68 @@ async function fetchPollution() {
         const data = await response.json();
 
         if (data.status === 'ok' && data.data.length > 0) {
-            return data.data.map(station => ({
-                uid: station.uid,
-                lat: station.lat,
-                lon: station.lon,
-                aqi: station.aqi,
-                station: { name: station.station?.name || `Station ${station.uid}` },
-                components: station.components || {}
-            }));
+            // Fetch detailed data for each station to get components
+            const stationsWithDetails = await Promise.all(
+                data.data.map(async station => {
+                    const detailedComponents = await fetchStationDetails(station.uid);
+                    return {
+                        uid: station.uid,
+                        lat: station.lat,
+                        lon: station.lon,
+                        aqi: station.aqi,
+                        station: { name: station.station?.name || `Station ${station.uid}` },
+                        components: detailedComponents || generateEstimatedComponents(Number(station.aqi))
+                    };
+                })
+            );
+            return stationsWithDetails;
         }
     } catch (error) {
         console.log('WAQI API failed, using mock data');
     }
 
     return getMockPollution();
+}
+
+async function fetchStationDetails(uid) {
+    try {
+        const response = await fetch(`https://api.waqi.info/feed/@${uid}/?token=${CONFIG.WAQI_TOKEN}`);
+        const data = await response.json();
+
+        if (data.status === 'ok' && data.data && data.data.iaqi) {
+            const iaqi = data.data.iaqi;
+            return {
+                pm25: iaqi.pm25 ? iaqi.pm25.v : null,
+                pm10: iaqi.pm10 ? iaqi.pm10.v : null,
+                no2: iaqi.no2 ? iaqi.no2.v : null,
+                o3: iaqi.o3 ? iaqi.o3.v : null,
+                so2: iaqi.so2 ? iaqi.so2.v : null,
+                co: iaqi.co ? iaqi.co.v : null
+            };
+        }
+    } catch (error) {
+        console.warn(`Failed to fetch details for station ${uid}`, error);
+    }
+    return null;
+}
+
+// Helper: Generate estimated components based on AQI
+function generateEstimatedComponents(aqi) {
+    // Ratios based on typical Delhi pollution composition
+    // PM2.5 is usually the dominant pollutant
+    const pm25 = Math.floor(aqi * (0.6 + Math.random() * 0.2));
+    const pm10 = Math.floor(aqi * (0.8 + Math.random() * 0.3));
+    const no2 = Math.floor(aqi * (0.1 + Math.random() * 0.1));
+    const o3 = Math.floor(aqi * (0.1 + Math.random() * 0.15));
+
+    return {
+        pm25: pm25,
+        pm10: pm10,
+        no2: no2,
+        o3: o3,
+        co: (aqi * 0.05).toFixed(1),
+        so2: Math.floor(aqi * 0.05)
+    };
 }
 
 function getMockPollution() {
@@ -49,28 +97,49 @@ function getMockPollution() {
 }
 
 async function fetchYouTubeVideos() {
+    const CACHE_KEY = 'youtube_cache_v2';
+    const CACHE_TIME_KEY = 'youtube_cache_v2_time';
+    const CACHE_DURATION = 3 * 60 * 60 * 1000; // 3 hours
+
+    // Check cache first
+    const cachedData = localStorage.getItem(CACHE_KEY);
+    const cachedTime = localStorage.getItem(CACHE_TIME_KEY);
+
+    if (cachedData && cachedTime) {
+        const now = new Date().getTime();
+        if (now - parseInt(cachedTime) < CACHE_DURATION) {
+            console.log('Using cached YouTube data');
+            return JSON.parse(cachedData);
+        }
+    }
+
     try {
         // Use a more specific query to reduce quota usage
         const query = encodeURIComponent('Delhi air pollution AQI latest update');
-        
+
         const response = await fetch(
             `https://www.googleapis.com/youtube/v3/search?part=snippet&q=${query}&type=video&maxResults=4&key=${CONFIG.YOUTUBE_KEY}&relevanceLanguage=en&regionCode=IN&order=date`
         );
-        
+
+        let videos = [];
+
         if (!response.ok) {
+            // ... (existing fallback logic kept, but we need to structure it to save to cache if successful)
+            // Actually, let's keep the existing fallback logic structure but capture the result to save it.
+
             // Try with alternative query if first fails
             const altQuery = encodeURIComponent('Delhi pollution');
             const altResponse = await fetch(
                 `https://www.googleapis.com/youtube/v3/search?part=snippet&q=${altQuery}&type=video&maxResults=4&key=${CONFIG.YOUTUBE_KEY}&relevanceLanguage=en&regionCode=IN`
             );
-            
+
             if (!altResponse.ok) {
                 throw new Error(`YouTube API error`);
             }
-            
+
             const data = await altResponse.json();
             if (data.items && data.items.length > 0) {
-                return data.items.map(item => ({
+                videos = data.items.map(item => ({
                     id: item.id.videoId,
                     title: item.snippet.title,
                     thumbnail: item.snippet.thumbnails.medium?.url || item.snippet.thumbnails.default.url,
@@ -80,7 +149,7 @@ async function fetchYouTubeVideos() {
         } else {
             const data = await response.json();
             if (data.items && data.items.length > 0) {
-                return data.items.map(item => ({
+                videos = data.items.map(item => ({
                     id: item.id.videoId,
                     title: item.snippet.title,
                     thumbnail: item.snippet.thumbnails.medium?.url || item.snippet.thumbnails.default.url,
@@ -88,8 +157,21 @@ async function fetchYouTubeVideos() {
                 }));
             }
         }
+
+        if (videos.length > 0) {
+            localStorage.setItem(CACHE_KEY, JSON.stringify(videos));
+            localStorage.setItem(CACHE_TIME_KEY, new Date().getTime().toString());
+            return videos;
+        }
+
     } catch (error) {
-        console.log('YouTube API failed, using fallback videos:', error);
+        console.log('YouTube API failed, using fallback/cached videos:', error);
+        // If API fails but we have old cache, might be better to return that than static fallback? 
+        // For now, let's fall back to static if cache is expired/missing to ensure something shows.
+        if (cachedData) {
+            console.log('API failed, returning stale cache');
+            return JSON.parse(cachedData);
+        }
     }
 
     // Reliable fallback videos that work without API
@@ -103,35 +185,49 @@ async function fetchYouTubeVideos() {
 
 async function fetchNews() {
     try {
-        // Try using NewsAPI.org (different API)
+        // Use NewsData.io API
         const response = await fetch(
-            `https://newsapi.org/v2/everything?q=delhi+pollution&language=en&pageSize=6&apiKey=86b15070ff8b4d80890c3d5f929df91e`
+            `https://newsdata.io/api/1/news?apikey=${CONFIG.NEWS_API_KEY}&q=delhi pollution&language=en`
         );
-        
+
         if (!response.ok) {
             throw new Error(`News API error: ${response.status}`);
         }
-        
+
         const data = await response.json();
-        
-        if (data.articles && data.articles.length > 0) {
-            return data.articles.slice(0, 6).map(article => {
+
+        if (data.results && data.results.length > 0) {
+            return data.results.slice(0, 6).map(article => {
                 const fallbackImages = [
                     'https://images.unsplash.com/photo-1596464673856-12df52445831?w=500&h=300&fit=crop',
                     'https://images.unsplash.com/photo-1582200788320-a29281a8c62c?w=500&h=300&fit=crop',
                     'https://images.unsplash.com/photo-1542601906990-b4d3fb778b09?w=500&h=300&fit=crop'
                 ];
-                
+
                 const randomImage = fallbackImages[Math.floor(Math.random() * fallbackImages.length)];
-                
+
+                const cleanText = (text) => {
+                    if (!text) return '';
+                    if (text.toLowerCase().includes('only available in paid plans')) {
+                        // Remove the specific phrase and surrounding junk if possible, or clear if it's the main content
+                        // Often the content is JUST that phrase.
+                        if (text.length < 100) return '';
+                        return text.replace(/only available in paid plans/gi, '').trim();
+                    }
+                    return text;
+                };
+
+                const cleanedContent = cleanText(article.content);
+                const cleanedDescription = cleanText(article.description);
+
                 return {
                     title: article.title || 'Delhi Pollution News',
-                    description: article.description || 'Latest updates on Delhi air quality',
-                    content: article.content || article.description || 'Read more about Delhi pollution issues',
-                    urlToImage: article.urlToImage || randomImage,
-                    publishedAt: article.publishedAt || new Date().toISOString(),
-                    source: { name: article.source?.name || 'News Source' },
-                    url: article.url || '#'
+                    description: cleanedDescription || 'Latest updates on Delhi air quality',
+                    content: cleanedContent || cleanedDescription || 'Read full article at source.',
+                    urlToImage: article.image_url || randomImage,
+                    publishedAt: article.pubDate || new Date().toISOString(),
+                    source: { name: article.source_id || 'News Source' },
+                    url: article.link || '#'
                 };
             });
         }
@@ -164,7 +260,7 @@ async function fetchNews() {
 // Gemini AI Functions
 async function callGeminiAPI(prompt, model = 'gemini-2.5-flash') {
     const apiKey = CONFIG.GEMINI_API_KEYS[0];
-    
+
     if (!apiKey || apiKey.includes('YOUR_GEMINI_API_KEY')) {
         throw new Error('API key not configured');
     }
@@ -195,7 +291,7 @@ async function callGeminiAPI(prompt, model = 'gemini-2.5-flash') {
     }
 }
 
-window.fetchGeminiAnalysis = async function(stationName, aqi, coordinates) {
+window.fetchGeminiAnalysis = async function (stationName, aqi, coordinates) {
     setState({ geminiLoading: true });
 
     try {
@@ -207,7 +303,8 @@ Include:
 Keep response under 150 words.`;
 
         const response = await callGeminiAPI(prompt);
-        
+        const formattedResponse = formatAIResponse(response);
+
         const composition = [
             { name: 'PM2.5', value: Math.floor(Math.random() * 40) + 20, color: '#795548', unit: 'µg/m³' },
             { name: 'PM10', value: Math.floor(Math.random() * 50) + 25, color: '#F57C00', unit: 'µg/m³' },
@@ -226,7 +323,7 @@ Keep response under 150 words.`;
                     <div class="eco-badge">AQI: ${aqi} | ${getAQIDescription(aqi)}</div>
                     
                     <div style="margin-top: 15px; background: #f8fdf8; padding: 15px; border-radius: 8px; font-size: 0.9rem;">
-                        ${response.replace(/\n/g, '<br>')}
+                        ${formattedResponse}
                     </div>
                     
                     <div style="margin-top: 15px; display: flex; gap: 10px;">
@@ -293,20 +390,21 @@ function generateMockAIResponse(stationName, aqi) {
     `;
 }
 
-window.fetchGeneralPollutionTips = async function() {
+window.fetchGeneralPollutionTips = async function () {
     setState({ geminiLoading: true });
 
     try {
         const prompt = `As an environmental AI, provide 5 specific, actionable tips for Delhi residents to reduce air pollution exposure and contribute to cleaner air. Focus on practical daily actions. Keep each tip under 15 words.`;
 
         const response = await callGeminiAPI(prompt);
-        
+        const formattedResponse = formatAIResponse(response);
+
         setState({
             aiAnalysis: `
                 <div style="border-left: 4px solid var(--primary-green); padding-left: 15px;">
                     <h4 style="margin-bottom: 10px;"><i class="fas fa-lightbulb"></i> AI-Powered Pollution Reduction Tips</h4>
                     <div style="background: #f8fdf8; padding: 15px; border-radius: 8px; font-size: 0.9rem;">
-                        ${response.replace(/\n/g, '<br>')}
+                        ${formattedResponse}
                     </div>
                     <div style="margin-top: 15px; font-size: 0.9rem; color: #666;">
                         <i class="fas fa-microchip"></i> Generated by Gemini AI
@@ -339,7 +437,7 @@ window.fetchGeneralPollutionTips = async function() {
 };
 
 // Pollution Composition Functions
-window.showPollutionComposition = function() {
+window.showPollutionComposition = function () {
     if (!state.pollutionComposition) {
         state.pollutionComposition = [
             { name: 'PM2.5', value: Math.floor(Math.random() * 40) + 20, color: '#795548', description: 'Fine particulate matter from vehicles, industry' },
@@ -354,7 +452,7 @@ window.showPollutionComposition = function() {
     render();
 };
 
-window.showPollutantDetails = function(pollutantName) {
+window.showPollutantDetails = function (pollutantName) {
     const pollutant = state.pollutionComposition.find(p => p.name === pollutantName);
     if (!pollutant) return;
 
@@ -362,14 +460,14 @@ window.showPollutantDetails = function(pollutantName) {
     render();
 };
 
-window.fetchPollutantSpecificTips = async function(pollutantName) {
+window.fetchPollutantSpecificTips = async function (pollutantName) {
     setState({ geminiLoading: true });
 
     try {
         const prompt = `Provide 3 specific, actionable tips for reducing ${pollutantName} pollution in Delhi. Focus on practical steps residents can take. Keep each tip under 20 words.`;
 
         const response = await callGeminiAPI(prompt);
-        
+
         alert(`AI Tips for ${pollutantName} Reduction:\n\n${response}`);
         showToast(`Tips for ${pollutantName} reduction generated!`, 'success');
     } catch (error) {
@@ -381,7 +479,7 @@ window.fetchPollutantSpecificTips = async function(pollutantName) {
     }
 };
 
-window.shareAIInsights = function(station, aqi) {
+window.shareAIInsights = function (station, aqi) {
     const text = `Air Quality Insights for ${station}: AQI ${aqi} (${getAQIDescription(aqi)}). Generated by Green Delhi AI Dashboard.`;
     if (navigator.share) {
         navigator.share({
@@ -392,5 +490,58 @@ window.shareAIInsights = function(station, aqi) {
     } else {
         navigator.clipboard.writeText(text);
         showToast('Insights copied to clipboard!', 'success');
+    }
+};
+
+function formatAIResponse(text) {
+    if (!text) return '';
+    // Replace **text** with <strong>text</strong> (bold)
+    let formatted = text.replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>');
+    // Replace *text* with <em>text</em> (italic/clean)
+    formatted = formatted.replace(/\*(.*?)\*/g, '<em>$1</em>');
+    // Replace newlines with <br> to preserve formatting
+    formatted = formatted.replace(/\n/g, '<br>');
+    return formatted;
+}
+
+window.generateNewsSummary = async function (headline) {
+    if (!headline) return;
+
+    // Find the current article index to update state
+    const articleIndex = state.newsData.findIndex(a => a.title === headline);
+    if (articleIndex === -1 && !state.readingArticle) return;
+
+    // Update local state to show loading
+    if (state.readingArticle) {
+        state.readingArticle.aiSummaryLoading = true;
+        render();
+    }
+
+    try {
+        const prompt = `Write a short, engaging summary (30-50 words) for the news headline: "${headline}". Do not include any intro, just the summary.`;
+        const response = await callGeminiAPI(prompt);
+        const formattedResponse = formatAIResponse(response);
+
+        // Update state with result
+        if (state.readingArticle) {
+            state.readingArticle.aiSummary = formattedResponse;
+            state.readingArticle.aiSummaryLoading = false;
+        }
+
+        // Also update in the main list so it persists if re-opened
+        if (articleIndex !== -1) {
+            state.newsData[articleIndex].aiSummary = formattedResponse;
+        }
+
+        render();
+        showToast('AI Summary generated!', 'success');
+
+    } catch (error) {
+        console.error('Failed to generate news summary:', error);
+        if (state.readingArticle) {
+            state.readingArticle.aiSummary = 'Could not generate summary at this time.';
+            state.readingArticle.aiSummaryLoading = false;
+            render();
+        }
     }
 };

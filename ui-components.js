@@ -111,19 +111,24 @@ const Header = () => `
 
 // Stats Sidebar Component
 const StatsSidebar = () => {
-    const avg = state.pollutionData.length
-        ? Math.floor(state.pollutionData.reduce((a, b) => a + (Number(b.aqi) || 0), 0) / state.pollutionData.length)
-        : 0;
+    // Filter out invalid AQI values (0, NaN, null, undefined)
+    const validData = state.pollutionData
+        .map(s => Number(s.aqi))
+        .filter(aqi => !isNaN(aqi) && aqi > 0);
 
-    const max = state.pollutionData.length
-        ? Math.max(...state.pollutionData.map(s => Number(s.aqi) || 0))
-        : 0;
+    const avg = validData.length
+        ? Math.floor(validData.reduce((a, b) => a + b, 0) / validData.length)
+        : 'N/A';
 
-    const min = state.pollutionData.length
-        ? Math.min(...state.pollutionData.map(s => Number(s.aqi) || 0))
-        : 0;
+    const max = validData.length
+        ? Math.max(...validData)
+        : 'N/A';
 
-    const color = getAQIColor(avg);
+    const min = validData.length
+        ? Math.min(...validData)
+        : 'N/A';
+
+    const color = getAQIColor(avg === 'N/A' ? 0 : avg);
 
     return `
         <div class="panel animate__animated animate__fadeInLeft">
@@ -141,23 +146,23 @@ const StatsSidebar = () => {
                 <h4><i class="fas fa-wind"></i> Average AQI</h4>
                 <div class="value" style="color:${color}">${avg}</div>
                 <div style="display: flex; justify-content: space-between; margin-top: 10px;">
-                    <small>${getAQIDescription(avg)}</small>
+                    <small>${avg === 'N/A' ? 'No Data' : getAQIDescription(avg)}</small>
                     <span class="stats-change ${avg > 200 ? 'negative-change' : 'positive-change'}">
                         <i class="fas fa-${avg > 200 ? 'arrow-up' : 'arrow-down'}"></i>
-                        ${avg > 200 ? 'Critical' : 'Moderate'}
+                        ${avg === 'N/A' ? '--' : (avg > 200 ? 'Critical' : 'Moderate')}
                     </span>
                 </div>
             </div>
             
             <div class="stats-grid">
-                <div class="stat-card" style="border-left-color: ${getAQIColor(max)}">
+                <div class="stat-card" style="border-left-color: ${getAQIColor(max === 'N/A' ? 0 : max)}">
                     <h4><i class="fas fa-exclamation-triangle"></i> Maximum</h4>
-                    <div class="value" style="color:${getAQIColor(max)}">${max}</div>
+                    <div class="value" style="color:${getAQIColor(max === 'N/A' ? 0 : max)}">${max}</div>
                     <small>Worst area</small>
                 </div>
-                <div class="stat-card" style="border-left-color: ${getAQIColor(min)}">
+                <div class="stat-card" style="border-left-color: ${getAQIColor(min === 'N/A' ? 0 : min)}">
                     <h4><i class="fas fa-check-circle"></i> Minimum</h4>
-                    <div class="value" style="color:${getAQIColor(min)}">${min}</div>
+                    <div class="value" style="color:${getAQIColor(min === 'N/A' ? 0 : min)}">${min}</div>
                     <small>Cleanest area</small>
                 </div>
             </div>
@@ -270,9 +275,9 @@ const NewsPanel = () => {
                 `}
                 
                 <div class="video-thumbnails">
-                    ${state.youtubeVideos.map(video => `
+                    ${state.youtubeVideos.map((video, idx) => `
                         <div class="video-thumb ${mainVideo && mainVideo.id === video.id ? 'active' : ''}" 
-                             onclick="setState({selectedVideo: ${JSON.stringify(video)}}); render();">
+                             onclick="setState({selectedVideo: state.youtubeVideos[${idx}]}); render();">
                             <img src="${video.thumbnail}" alt="${video.title}" onerror="this.src='https://images.unsplash.com/photo-1596464673856-12df52445831?w=120&h=80&fit=crop'">
                             <div style="padding: 5px; font-size: 0.7rem; background: rgba(0,0,0,0.7); color: white;">
                                 ${video.title.substring(0, 30)}${video.title.length > 30 ? '...' : ''}
@@ -586,14 +591,15 @@ const ComplaintsList = () => {
 };
 
 // Reader Mode Component
-window.openReaderMode = function(index) {
+window.openReaderMode = function (index) {
+    window.scrollTo(0, 0);
     setState({
-        readingArticle: state.newsData[index],
+        readingArticle: { ...state.newsData[index] }, // Create a copy to handle local state like loading
         view: 'readingArticle'
     });
 };
 
-window.closeReaderMode = function() {
+window.closeReaderMode = function () {
     setState({
         readingArticle: null,
         view: 'dashboard'
@@ -609,7 +615,7 @@ const ReaderMode = () => {
     const article = state.readingArticle;
 
     return `
-        <div class="reader-mode">
+        <div class="reader-mode animate__animated animate__fadeIn">
             <button onclick="closeReaderMode()" class="back-btn" style="margin-bottom: 20px;">
                 <i class="fas fa-arrow-left"></i> Back to Dashboard
             </button>
@@ -639,19 +645,33 @@ const ReaderMode = () => {
             ` : ''}
             
             <div class="content">
-                <p style="font-size: 1.1rem; font-weight: 500; color: var(--text-dark); margin-bottom: 20px;">
-                    ${article.description || ''}
-                </p>
-                
                 <div style="background: #f8fdf8; padding: 20px; border-radius: var(--radius); margin: 30px 0; border-left: 4px solid var(--primary-green);">
                     <h4 style="color: var(--primary-green); margin-bottom: 10px;">
                         <i class="fas fa-brain"></i> AI Summary
                     </h4>
-                    <p>${article.content || article.description || 'Content not available'}</p>
+                    
+                    ${article.aiSummary ? `
+                        <p>${article.aiSummary}</p>
+                    ` : article.aiSummaryLoading ? `
+                        <div style="text-align: center; color: #666;">
+                            <i class="fas fa-spinner fa-spin"></i> Generating summary...
+                        </div>
+                    ` : `
+                        <p style="margin-bottom: 15px; color: #666; font-size: 0.9rem;">
+                            Get a quick 30-50 word summary of this news specifically generated by Gemini AI.
+                        </p>
+                        <button onclick="generateNewsSummary('${article.title.replace(/'/g, "\\'")}')" class="ai-btn ai-btn-primary" style="width: auto;">
+                            <i class="fas fa-magic"></i> Generate Summary
+                        </button>
+                    `}
                 </div>
                 
+                <p style="font-size: 1.1rem; font-weight: 500; color: var(--text-dark); margin-bottom: 20px;">
+                    ${article.description || ''}
+                </p>
+
                 ${article.content ? `
-                    <p>${article.content.substring(0, 500)}...</p>
+                    <p>${article.content.substring(0, 500)}${article.content.length > 500 ? '...' : ''}</p>
                 ` : ''}
             </div>
         </div>
